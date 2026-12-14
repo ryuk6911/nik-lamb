@@ -113,11 +113,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Auto-refresh every 1 second while popup is open
   const refreshTimer = setInterval(refreshStatus, 1000);
 
-  // Arm button
+  // Arm button (requires 2FA Authenticator code)
   btnArm.addEventListener('click', () => {
-    chrome.tabs.sendMessage(tab.id, { action: 'arm' }, () => {
-      refreshStatus();
-    });
+    openAuthModal('arm');
   });
 
   // Disarm button
@@ -128,7 +126,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   let currentLockState = 'idle';
-  let popupAuthMode = 'lock'; // 'lock' | 'unlock'
+  let popupAuthMode = 'lock'; // 'lock' | 'unlock' | 'arm'
 
   const popupAuthModal = document.getElementById('popup-auth-modal');
   const popupAuthHint = document.getElementById('popup-auth-hint');
@@ -141,12 +139,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!popupAuthModal) return;
     popupAuthMode = mode;
     if (popupAuthHint) {
-      popupAuthHint.textContent = mode === 'unlock'
-        ? 'Enter 6-digit code to UNLOCK BID'
-        : 'Enter 6-digit code to LOCK BID';
+      if (mode === 'arm') {
+        popupAuthHint.textContent = 'Enter 6-digit code to ARM';
+      } else if (mode === 'unlock') {
+        popupAuthHint.textContent = 'Enter 6-digit code to UNLOCK BID';
+      } else {
+        popupAuthHint.textContent = 'Enter 6-digit code to LOCK BID';
+      }
     }
     if (popupAuthSubmit) {
-      popupAuthSubmit.textContent = mode === 'unlock' ? 'Verify & Unlock' : 'Verify & Lock';
+      if (mode === 'arm') {
+        popupAuthSubmit.textContent = 'Verify & Arm';
+      } else if (mode === 'unlock') {
+        popupAuthSubmit.textContent = 'Verify & Unlock';
+      } else {
+        popupAuthSubmit.textContent = 'Verify & Lock';
+      }
     }
     popupAuthError.textContent = '';
     popupAuthInput.value = '';
@@ -167,7 +175,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       popupAuthError.textContent = 'Enter 6 digits';
       return;
     }
-    const action = popupAuthMode === 'unlock' ? 'verifyAndUnlock' : 'verifyAndLock';
+    const action = popupAuthMode === 'arm'
+      ? 'verifyAndArm'
+      : (popupAuthMode === 'unlock' ? 'verifyAndUnlock' : 'verifyAndLock');
     chrome.tabs.sendMessage(tab.id, { action, code }, (res) => {
       if (chrome.runtime.lastError || !res) {
         popupAuthError.textContent = 'Connection error. Check page.';

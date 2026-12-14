@@ -56,7 +56,7 @@
 
   // ── Google Authenticator (TOTP) State (Hardcoded Key) ──
   const totpSecret = 'SKP63DSLYZ4MH6DY4FM5WNQJW2RLK5NK';
-  let authModalMode = 'lock'; // 'lock' | 'unlock'
+  let authModalMode = 'lock'; // 'lock' | 'unlock' | 'arm'
 
   // ── Default selector hints (user will configure these) ──
   const DEFAULT_SELECTORS = {
@@ -762,7 +762,10 @@
         }
         if (verifyTotp(code, totpSecret)) {
           closeAuthModalOnPage();
-          if (authModalMode === 'unlock') {
+          if (authModalMode === 'arm') {
+            setArmed(true);
+            log('⚡ Armed via Authenticator.', 'success');
+          } else if (authModalMode === 'unlock') {
             cancelLockSequence('Unlocked via Authenticator');
             log('🔓 Static lock released via Authenticator.', 'success');
           } else {
@@ -788,7 +791,10 @@
 
     const subtext = modal.querySelector('#ireps-bot-auth-subtext');
     const verifyBtn = modal.querySelector('#ireps-bot-auth-verify-btn');
-    if (authModalMode === 'unlock') {
+    if (authModalMode === 'arm') {
+      if (subtext) subtext.textContent = 'Enter the 6-digit code to ARM auto-bidder';
+      if (verifyBtn) verifyBtn.textContent = '⚡ Verify & Arm';
+    } else if (authModalMode === 'unlock') {
       if (subtext) subtext.textContent = 'Enter the 6-digit code to UNLOCK BID';
       if (verifyBtn) verifyBtn.textContent = '🔓 Verify & Unlock';
     } else {
@@ -1099,7 +1105,7 @@
 
     // Wire up buttons
     overlay.querySelector('#ireps-bot-minimize').addEventListener('click', toggleMinimize);
-    overlay.querySelector('#ireps-bot-arm').addEventListener('click', () => setArmed(true));
+    overlay.querySelector('#ireps-bot-arm').addEventListener('click', () => openAuthModalOnPage('arm'));
     overlay.querySelector('#ireps-bot-disarm').addEventListener('click', () => setArmed(false));
     overlay.querySelector('#ireps-bot-lock').addEventListener('click', () => {
       if (lockState === 'idle') {
@@ -1477,9 +1483,22 @@
         totpSecret,
         totpFormatted: formatSecretDisplay(totpSecret)
       });
+    } else if (message.action === 'verifyAndArm') {
+      if (verifyTotp(message.code, totpSecret)) {
+        setArmed(true);
+        log('⚡ Armed via Authenticator (popup).', 'success');
+        sendResponse({ ok: true, isArmed: true });
+      } else {
+        sendResponse({ ok: false, error: 'Invalid authenticator code' });
+      }
     } else if (message.action === 'arm') {
-      setArmed(true);
-      sendResponse({ ok: true });
+      if (message.code && verifyTotp(message.code, totpSecret)) {
+        setArmed(true);
+        sendResponse({ ok: true, isArmed: true });
+      } else {
+        openAuthModalOnPage('arm');
+        sendResponse({ ok: false, error: 'Authenticator code required to arm' });
+      }
     } else if (message.action === 'disarm') {
       setArmed(false);
       sendResponse({ ok: true });
