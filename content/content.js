@@ -12,6 +12,12 @@
 
   // ── State ──
   let isArmed = false;
+  let isObserver = false;
+  let syncRoom = 'nl-sync-default';
+  let lastObservedNextBid = null;
+  let lastObservedCurrentBid = null;
+  let lastObserverUpdateAt = 0;
+  const instanceId = Math.random().toString(36).slice(2, 10);
   let maxBidLimit = Infinity;
   let maxJumpLimit = Infinity;  // Max allowed jump between consecutive bids
   let lastKnownNextBid = null;  // Track the NEXT bid input value (our trigger)
@@ -191,7 +197,7 @@
   // ── Core: The detection logic ──
   // Watches #calculatedMinBidRate — when it changes, someone just bid.
   // Advances to the next whole number (ceiling) and submits once.
-  function checkAndBid(source = 'poll') {
+  function checkAndBid(source = 'poll', overrideNextBid = null, overrideCurrentBid = null) {
     if (!isArmed || isLocked || isSubmittingBid) return;
 
     // Check for any pending confirmation dialog first
@@ -206,9 +212,14 @@
       awaitingReflectionOf = null;
     }
 
-    const nextBid = readNextBidAmount();
-    const currentBid = readCurrentBidForDisplay();
+    const nextBid = overrideNextBid !== null ? overrideNextBid : readNextBidAmount();
+    const currentBid = overrideCurrentBid !== null ? overrideCurrentBid : readCurrentBidForDisplay();
     if (nextBid === null) return;
+
+    // If local DOM is still lagging behind a recent remote Observer update, ignore stale lower value
+    if (overrideNextBid === null && lastKnownNextBid !== null && nextBid < lastKnownNextBid && (now - lastObserverUpdateAt < 5000)) {
+      return;
+    }
 
     const targetBid = getNextWholeBid(nextBid, currentBid);
 
@@ -329,15 +340,55 @@
       }
     }
 
-    lastKnownNextBid = readNextBidAmount() ?? nextBid;
+    lastKnownNextBid = overrideNextBid !== null ? nextBid : (readNextBidAmount() ?? nextBid);
     updateOverlayCurrentBid(currentBid ?? (weAreLeading ? ourActiveBid : null), targetBid);
+  }
+
+  // ── Observer Mode: Read-only monitoring, sends bid updates to Armed device ──
+  function checkAndObserve(source = 'poll') {
+    if (!isObserver || isArmed) return;
+
+    const nextBid = readNextBidAmount();
+    const currentBid = readCurrentBidForDisplay();
+    if (nextBid === null) return;
+
+    const targetBid = getNextWholeBid(nextBid, currentBid);
+
+    if (nextBid !== lastObservedNextBid || (currentBid !== null && currentBid !== lastObservedCurrentBid)) {
+      lastObservedNextBid = nextBid;
+      lastObservedCurrentBid = currentBid;
+
+      chrome.runtime.sendMessage({
+        action: 'observerPublish',
+        room: syncRoom,
+        payload: {
+          nextBid,
+          currentBid,
+          targetBid,
+          ts: Date.now(),
+          senderId: instanceId
+        }
+      });
+
+      log(`📡 [OBSERVER] Sent update: Next ₹${nextBid} (Target ₹${targetBid}) [via ${source}]`, 'info');
+    }
+
+    updateOverlayCurrentBid(currentBid, targetBid);
+  }
+
+  function handleLiveTick(source) {
+    if (isArmed) {
+      checkAndBid(source);
+    } else if (isObserver) {
+      checkAndObserve(source);
+    }
   }
 
   // ── Network Intercept: Listen for bid data from MAIN world interceptor ──
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
     if (event.data?.type !== 'nl-intercept') return;
-    if (!isArmed || isLocked) return;
+    if ((!isArmed && !isObserver) || isLocked) return;
 
     const payload = event.data.payload;
     const now = Date.now();
@@ -359,11 +410,11 @@
 
     // High priority (known DWR endpoints) → check immediately, no rAF delay
     if (payload.priority === 'high') {
-      checkAndBid('network');
+      handleLiveTick('network');
     } else {
       // Low priority → use rAF to check on next render frame
       requestAnimationFrame(() => {
-        checkAndBid('network');
+        handleLiveTick('network');
       });
     }
   });
@@ -378,11 +429,11 @@
   }
 
   function onTargetInputEvent() {
-    if (isArmed) checkAndBid('input-event');
+    handleLiveTick('input-event');
   }
 
   function onTargetChangeEvent() {
-    if (isArmed) checkAndBid('change-event');
+    handleLiveTick('change-event');
   }
 
   // ── MutationObserver: Watch the NEXT BID INPUT for changes ──
@@ -396,8 +447,7 @@
     }
 
     observer = new MutationObserver(() => {
-      if (!isArmed) return;
-      checkAndBid('mutation');
+      handleLiveTick('mutation');
     });
 
     if (target) {
@@ -413,8 +463,7 @@
       // Also watch the PARENT for child replacement (DWR might replace the element)
       if (target.parentElement) {
         parentObserver = new MutationObserver(() => {
-          if (!isArmed) return;
-          checkAndBid('parent-mutation');
+          handleLiveTick('parent-mutation');
         });
         parentObserver.observe(target.parentElement, {
           childList: true,
@@ -554,8 +603,7 @@
   function startPolling(intervalMs = 30) {
     stopPolling();
     pollInterval = setInterval(() => {
-      if (!isArmed) return;
-      checkAndBid('poll');
+      handleLiveTick('poll');
     }, intervalMs);
     log(`🔄 Polling started (${intervalMs}ms interval)`, 'info');
   }
@@ -569,6 +617,9 @@
 
   // ── Armed state management ──
   function setArmed(armed) {
+    if (armed && isObserver) {
+      setObserver(false);
+    }
     isArmed = armed;
     if (armed) {
       lastKnownNextBid = readNextBidAmount();
@@ -581,11 +632,12 @@
       const displayBid = readCurrentBidForDisplay();
       const roundedInitial = lastKnownNextBid !== null ? getNextWholeBid(lastKnownNextBid, displayBid) : 'unknown';
       log(`🟢 ARMED! Watching next bid input for changes.`, 'success');
-      log(`   Current next bid: ₹${roundedInitial} | Display: ₹${displayBid || 'unknown'}`, 'info');
+      log(`   Current next bid: ₹${roundedInitial} | Display: ₹${displayBid || 'unknown'} | Room: ${syncRoom}`, 'info');
       startObserver();
       startConfirmObserver();
       const pollSpeed = parseInt(document.getElementById('ireps-bot-poll-input')?.value) || 30;
       startPolling(pollSpeed);
+      chrome.runtime.sendMessage({ action: 'startSyncListener', room: syncRoom });
     } else {
       awaitingConfirmClick = false;
       awaitingReflectionOf = null;
@@ -600,9 +652,48 @@
       stopObserver();
       stopConfirmObserver();
       stopPolling();
+      chrome.runtime.sendMessage({ action: 'stopSyncListener' });
     }
     updateOverlayStatus();
     chrome.storage.local.set({ isArmed: armed });
+  }
+
+  // ── Observer state management (mutually exclusive with Armed) ──
+  function setObserver(observing) {
+    if (observing && isArmed) {
+      setArmed(false);
+    }
+    isObserver = observing;
+    if (observing) {
+      lastObservedNextBid = readNextBidAmount();
+      lastObservedCurrentBid = readCurrentBidForDisplay();
+      const targetBid = lastObservedNextBid !== null ? getNextWholeBid(lastObservedNextBid, lastObservedCurrentBid) : null;
+      log(`👁️ OBSERVER ACTIVE! Sending bid updates to room "${syncRoom}" (read-only).`, 'success');
+      if (lastObservedNextBid !== null) {
+        chrome.runtime.sendMessage({
+          action: 'observerPublish',
+          room: syncRoom,
+          payload: {
+            nextBid: lastObservedNextBid,
+            currentBid: lastObservedCurrentBid,
+            targetBid,
+            ts: Date.now(),
+            senderId: instanceId
+          }
+        });
+      }
+      startObserver();
+      const pollSpeed = parseInt(document.getElementById('ireps-bot-poll-input')?.value) || 30;
+      startPolling(pollSpeed);
+    } else {
+      lastObservedNextBid = null;
+      lastObservedCurrentBid = null;
+      log('👁️ OBSERVER STOPPED.', 'warn');
+      stopObserver();
+      stopPolling();
+    }
+    updateOverlayStatus();
+    chrome.storage.local.set({ isObserver: observing });
   }
 
   // ═══════════════════════════════════════════════════
@@ -1038,6 +1129,8 @@
         <div class="ireps-bot-controls">
           <button id="ireps-bot-arm" class="ireps-bot-btn ireps-bot-btn-arm">⚡ ARM</button>
           <button id="ireps-bot-disarm" class="ireps-bot-btn ireps-bot-btn-disarm" style="display:none;">🛑 DISARM</button>
+          <button id="ireps-bot-observer" class="ireps-bot-btn ireps-bot-btn-observer">👁️ Log as Observer</button>
+          <button id="ireps-bot-stop-observer" class="ireps-bot-btn ireps-bot-btn-stop-observer" style="display:none;">🛑 Stop Observer</button>
           <button id="ireps-bot-lock" class="ireps-bot-btn ireps-bot-btn-lock">🔒 LOCK BID</button>
           <button id="ireps-bot-setup" class="ireps-bot-btn ireps-bot-btn-setup">⚙️ Setup</button>
         </div>
@@ -1070,6 +1163,10 @@
           <div class="ireps-bot-input-row">
             <label for="ireps-bot-poll-input">Poll Speed (ms):</label>
             <input type="number" id="ireps-bot-poll-input" value="30" min="20" max="2000" />
+          </div>
+          <div class="ireps-bot-input-row">
+            <label for="ireps-bot-sync-room">Sync Room ID:</label>
+            <input type="text" id="ireps-bot-sync-room" value="nl-sync-default" placeholder="nl-sync-default" />
           </div>
 
           <!-- Google Authenticator 2FA Setup -->
@@ -1105,8 +1202,16 @@
 
     // Wire up buttons
     overlay.querySelector('#ireps-bot-minimize').addEventListener('click', toggleMinimize);
-    overlay.querySelector('#ireps-bot-arm').addEventListener('click', () => openAuthModalOnPage('arm'));
+    overlay.querySelector('#ireps-bot-arm').addEventListener('click', () => {
+      if (isObserver) return;
+      openAuthModalOnPage('arm');
+    });
     overlay.querySelector('#ireps-bot-disarm').addEventListener('click', () => setArmed(false));
+    overlay.querySelector('#ireps-bot-observer').addEventListener('click', () => {
+      if (isArmed) return;
+      setObserver(true);
+    });
+    overlay.querySelector('#ireps-bot-stop-observer').addEventListener('click', () => setObserver(false));
     overlay.querySelector('#ireps-bot-lock').addEventListener('click', () => {
       if (lockState === 'idle') {
         openAuthModalOnPage('lock');
@@ -1200,6 +1305,8 @@
     const text = document.getElementById('ireps-bot-status-text');
     const armBtn = document.getElementById('ireps-bot-arm');
     const disarmBtn = document.getElementById('ireps-bot-disarm');
+    const observerBtn = document.getElementById('ireps-bot-observer');
+    const stopObserverBtn = document.getElementById('ireps-bot-stop-observer');
     const lockBtn = document.getElementById('ireps-bot-lock');
 
     if (!dot || !text) return;
@@ -1217,6 +1324,9 @@
       } else {
         text.textContent = 'ARMED — WATCHING';
       }
+    } else if (isObserver) {
+      dot.className = 'ireps-bot-dot ireps-bot-dot-observer';
+      text.textContent = 'OBSERVER — SENDING';
     } else {
       dot.className = 'ireps-bot-dot ireps-bot-dot-disarmed';
       text.textContent = 'DISARMED';
@@ -1226,8 +1336,22 @@
       if (armBtn) armBtn.style.display = 'none';
       if (disarmBtn) disarmBtn.style.display = '';
     } else {
-      if (armBtn) armBtn.style.display = '';
+      if (armBtn) {
+        armBtn.style.display = '';
+        armBtn.disabled = isObserver;
+      }
       if (disarmBtn) disarmBtn.style.display = 'none';
+    }
+
+    if (isObserver) {
+      if (observerBtn) observerBtn.style.display = 'none';
+      if (stopObserverBtn) stopObserverBtn.style.display = '';
+    } else {
+      if (observerBtn) {
+        observerBtn.style.display = '';
+        observerBtn.disabled = isArmed;
+      }
+      if (stopObserverBtn) stopObserverBtn.style.display = 'none';
     }
 
     if (lockBtn) {
@@ -1397,6 +1521,7 @@
     const maxInput = document.getElementById('ireps-bot-max-input');
     const maxJumpInput = document.getElementById('ireps-bot-max-jump-input');
     const pollInput = document.getElementById('ireps-bot-poll-input');
+    const syncRoomInput = document.getElementById('ireps-bot-sync-room');
 
     const val = parseFloat(maxInput?.value);
     maxBidLimit = isNaN(val) || val <= 0 ? Infinity : val;
@@ -1408,6 +1533,7 @@
     lockDuration = 45;
 
     const pollSpeed = parseInt(pollInput?.value) || 30;
+    syncRoom = (syncRoomInput?.value || 'nl-sync-default').trim() || 'nl-sync-default';
 
     const config = {
       selectors: selectorConfig,
@@ -1416,7 +1542,8 @@
       lockDelay,
       lockDuration,
       totpSecret,
-      pollSpeed
+      pollSpeed,
+      syncRoom
     };
 
     chrome.storage.local.set({ nlConfig: config }, () => {
@@ -1445,6 +1572,10 @@
         const pollInput = document.getElementById('ireps-bot-poll-input');
         if (pollInput) pollInput.value = data.nlConfig.pollSpeed || 30;
 
+        syncRoom = data.nlConfig.syncRoom || 'nl-sync-default';
+        const syncRoomInput = document.getElementById('ireps-bot-sync-room');
+        if (syncRoomInput) syncRoomInput.value = syncRoom;
+
         // Update selector status icons
         for (const field of ['currentBidDisplay', 'nextBidInput', 'bidAmountInput', 'bidButton']) {
           const statusEl = document.getElementById(`sel-status-${field}`);
@@ -1468,6 +1599,8 @@
       const rawCurrent = readCurrentBidForDisplay();
       sendResponse({
         isArmed,
+        isObserver,
+        syncRoom,
         bidCount,
         maxBidLimit: maxBidLimit === Infinity ? null : maxBidLimit,
         maxJumpLimit: maxJumpLimit === Infinity ? null : maxJumpLimit,
@@ -1501,6 +1634,28 @@
       }
     } else if (message.action === 'disarm') {
       setArmed(false);
+      sendResponse({ ok: true });
+    } else if (message.action === 'startObserver') {
+      if (isArmed) {
+        sendResponse({ ok: false, error: 'Cannot be Armed and Observer at the same time' });
+      } else {
+        setObserver(true);
+        sendResponse({ ok: true, isObserver: true });
+      }
+    } else if (message.action === 'stopObserver') {
+      setObserver(false);
+      sendResponse({ ok: true, isObserver: false });
+    } else if (message.action === 'observerUpdate') {
+      if (isArmed && !isLocked && message.data && message.data.senderId !== instanceId) {
+        const remoteNext = message.data.nextBid;
+        const remoteCur = message.data.currentBid ?? null;
+        if (remoteNext !== null && remoteNext !== undefined) {
+          lastObserverUpdateAt = Date.now();
+          const remoteTarget = message.data.targetBid ?? getNextWholeBid(remoteNext, remoteCur);
+          log(`📡 [FROM OBSERVER] Next ₹${remoteNext} (Target ₹${remoteTarget})`, 'alert');
+          checkAndBid('observer', remoteNext, remoteCur);
+        }
+      }
       sendResponse({ ok: true });
     } else if (message.action === 'setMaxLimit') {
       maxBidLimit = message.value || Infinity;
@@ -1551,7 +1706,7 @@
 
   function init() {
     createOverlay();
-    chrome.storage.local.set({ isArmed: false });
+    chrome.storage.local.set({ isArmed: false, isObserver: false });
     loadConfig(() => {
       log('🚀 Nik-lamb loaded!', 'success');
       log('⚙️ Click "Setup" to configure element selectors.', 'info');

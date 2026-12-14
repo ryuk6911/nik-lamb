@@ -12,6 +12,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   const maxLimit = document.getElementById('max-limit');
   const btnArm = document.getElementById('btn-arm');
   const btnDisarm = document.getElementById('btn-disarm');
+  const btnObserver = document.getElementById('btn-observer');
+  const btnStopObserver = document.getElementById('btn-stop-observer');
   const btnLock = document.getElementById('btn-lock');
   const btnSetLimit = document.getElementById('btn-set-limit');
   const maxBidInput = document.getElementById('max-bid-input');
@@ -72,6 +74,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else {
           statusText.textContent = 'ARMED — WATCHING';
         }
+      } else if (response.isObserver) {
+        statusDot.className = 'status-dot observer';
+        statusText.textContent = 'OBSERVER — SENDING';
       } else {
         statusDot.className = 'status-dot disarmed';
         statusText.textContent = 'DISARMED';
@@ -82,7 +87,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnDisarm.style.display = '';
       } else {
         btnArm.style.display = '';
+        btnArm.disabled = !!response.isObserver;
         btnDisarm.style.display = 'none';
+      }
+
+      if (btnObserver && btnStopObserver) {
+        if (response.isObserver) {
+          btnObserver.style.display = 'none';
+          btnStopObserver.style.display = '';
+        } else {
+          btnObserver.style.display = '';
+          btnObserver.disabled = !!response.isArmed;
+          btnStopObserver.style.display = 'none';
+        }
       }
 
       if (response.weAreLeading && response.leadingBidAmount) {
@@ -124,6 +141,22 @@ document.addEventListener('DOMContentLoaded', async () => {
       refreshStatus();
     });
   });
+
+  // Observer buttons (mutually exclusive with Armed)
+  if (btnObserver) {
+    btnObserver.addEventListener('click', () => {
+      chrome.tabs.sendMessage(tab.id, { action: 'startObserver' }, () => {
+        refreshStatus();
+      });
+    });
+  }
+  if (btnStopObserver) {
+    btnStopObserver.addEventListener('click', () => {
+      chrome.tabs.sendMessage(tab.id, { action: 'stopObserver' }, () => {
+        refreshStatus();
+      });
+    });
+  }
 
   let currentLockState = 'idle';
   let popupAuthMode = 'lock'; // 'lock' | 'unlock' | 'arm'

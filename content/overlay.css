@@ -125,6 +125,12 @@
   animation: nl-pulse-lock 1.5s ease-in-out infinite;
 }
 
+.ireps-bot-dot-observer {
+  background: #a855f7;
+  box-shadow: 0 0 8px #a855f7, 0 0 16px rgba(168, 85, 247, 0.6);
+  animation: nl-pulse 1.2s ease-in-out infinite;
+}
+
 @keyframes nl-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.6; transform: scale(1.3); }
@@ -175,11 +181,12 @@
 /* ── Buttons ── */
 .ireps-bot-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .ireps-bot-btn {
-  flex: 1;
+  flex: 1 1 42%;
   padding: 8px 12px;
   border: none;
   border-radius: 8px;
@@ -188,6 +195,13 @@
   cursor: pointer;
   transition: all 0.2s;
   letter-spacing: 0.3px;
+}
+
+.ireps-bot-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  transform: none !important;
+  box-shadow: none !important;
 }
 
 .ireps-bot-btn:active {
@@ -247,6 +261,28 @@
 .ireps-bot-btn-setup:hover {
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
+}
+
+.ireps-bot-btn-observer {
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  color: #fff;
+  box-shadow: 0 2px 12px rgba(168, 85, 247, 0.3);
+}
+
+.ireps-bot-btn-observer:hover {
+  box-shadow: 0 4px 20px rgba(168, 85, 247, 0.5);
+  transform: translateY(-1px);
+}
+
+.ireps-bot-btn-stop-observer {
+  background: linear-gradient(135deg, #db2777, #ec4899);
+  color: #fff;
+  box-shadow: 0 2px 12px rgba(236, 72, 153, 0.3);
+}
+
+.ireps-bot-btn-stop-observer:hover {
+  box-shadow: 0 4px 20px rgba(236, 72, 153, 0.5);
+  transform: translateY(-1px);
 }
 
 .ireps-bot-btn-save {

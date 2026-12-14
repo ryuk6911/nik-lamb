@@ -12,7 +12,9 @@
     "https://ireps.gov.in/*",
     "https://*.ireps.gov.in/*",
     "http://ireps.gov.in/*",
-    "http://*.ireps.gov.in/*"
+    "http://*.ireps.gov.in/*",
+    "https://ntfy.sh/*",
+    "wss://ntfy.sh/*"
   ],
   "action": {
     "default_popup": "popup/popup.html"
