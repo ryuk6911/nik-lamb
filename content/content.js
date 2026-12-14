@@ -1429,9 +1429,6 @@
         lockDelay = 5;
         lockDuration = 45;
 
-        // Render QR in setup
-        renderSetupQrCode();
-
         // Update UI
         const maxInput = document.getElementById('ireps-bot-max-input');
         if (maxInput && maxBidLimit !== Infinity) maxInput.value = maxBidLimit;
@@ -1450,6 +1447,9 @@
 
         log('📂 Config loaded from storage', 'info');
       }
+
+      // Always render hardcoded 2FA QR & secret even on fresh ZIP install
+      renderSetupQrCode();
 
       if (callback) callback(data);
     });

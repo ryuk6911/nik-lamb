@@ -248,6 +248,20 @@ body {
   border-top: 1px solid rgba(255, 255, 255, 0.05);
 }
 
+.popup-2fa-link {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: #38bdf8;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.popup-2fa-link:hover {
+  text-decoration: underline;
+  color: #7dd3fc;
+}
+
 .popup-footer p {
   line-height: 1.5;
 }

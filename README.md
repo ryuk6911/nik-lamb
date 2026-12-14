@@ -24,7 +24,13 @@ Unzip the downloaded file.
 4. Select the unzipped folder
 5. The extension icon (⚡) should appear in your toolbar
 
-### Step 4 — Use
+### Step 4 — Google Authenticator (2FA) Setup
+
+Google Authenticator 2FA is **pre-configured and always enabled** (including in ZIP downloads) to authorize **LOCK BID** and **UNLOCK BID**:
+
+- Open `setup_2fa.html` in the unzipped folder (or click **🔐 Open 2FA Authenticator Setup** in the extension popup, or open **⚙️ Setup** in the on-page overlay) to scan the QR code into Google Authenticator.
+
+### Step 5 — Use
 
 1. Navigate to the target page
 2. You'll see a floating **⚡ Nik-lamb** panel
@@ -48,11 +54,14 @@ Unzip the downloaded file.
 ```
 nik-lamb/
 ├── manifest.json
+├── setup_2fa.html
+├── google_authenticator_qr.png
 ├── background/
 │   └── service-worker.js
 ├── content/
 │   ├── interceptor.js
 │   ├── content.js
+│   ├── qrcode.min.js
 │   └── overlay.css
 └── popup/
     ├── popup.html
