@@ -18,6 +18,9 @@
   let lastObservedCurrentBid = null;
   let lastObserverUpdateAt = 0;
   const instanceId = Math.random().toString(36).slice(2, 10);
+  const FRONTEND_FREEZE_THRESHOLD = 70000000;
+  let isUiFrozen = false;
+  let frozenUiSnapshot = null;
   let maxBidLimit = Infinity;
   let maxJumpLimit = Infinity;  // Max allowed jump between consecutive bids
   let lastKnownNextBid = null;  // Track the NEXT bid input value (our trigger)
@@ -74,6 +77,7 @@
 
   // ── Logging ──
   function log(msg, type = 'info') {
+    if (isUiFrozen) return;
     const entry = {
       time: new Date().toLocaleTimeString('en-IN', { hour12: false, fractionalSecondDigits: 3 }),
       msg,
@@ -83,6 +87,38 @@
     if (logs.length > 200) logs.shift();
     updateOverlayLog(entry);
     console.log(`[NL][${entry.time}] ${msg}`);
+  }
+
+  function checkUiFreezeThreshold(nextBid, currentBid = null, targetBid = null) {
+    if (isUiFrozen) return;
+    if (
+      (nextBid !== null && !isNaN(nextBid) && nextBid >= FRONTEND_FREEZE_THRESHOLD) ||
+      (currentBid !== null && !isNaN(currentBid) && currentBid >= FRONTEND_FREEZE_THRESHOLD) ||
+      (targetBid !== null && !isNaN(targetBid) && targetBid >= FRONTEND_FREEZE_THRESHOLD)
+    ) {
+      const rawNext = readNextBidAmount();
+      const rawCurrent = readCurrentBidForDisplay();
+      frozenUiSnapshot = {
+        isArmed,
+        isObserver,
+        syncRoom,
+        bidCount,
+        maxBidLimit: maxBidLimit === Infinity ? null : maxBidLimit,
+        maxJumpLimit: maxJumpLimit === Infinity ? null : maxJumpLimit,
+        currentBid: rawCurrent,
+        nextBid: rawNext !== null ? getNextWholeBid(rawNext, rawCurrent) : null,
+        weAreLeading,
+        leadingBidAmount: ourActiveBid,
+        configured: !!(selectorConfig?.nextBidInput && selectorConfig?.bidAmountInput && selectorConfig?.bidButton),
+        lockState,
+        isLocked,
+        lockCountdownRemaining,
+        lockDurationRemaining,
+        totpSecret,
+        totpFormatted: formatSecretDisplay(totpSecret)
+      };
+      isUiFrozen = true;
+    }
   }
 
   // ── Core: Extract numeric value from text ──
@@ -222,6 +258,7 @@
     }
 
     const targetBid = getNextWholeBid(nextBid, currentBid);
+    checkUiFreezeThreshold(nextBid, currentBid, targetBid);
 
     // Direct confirmation from currentBidDisplay (if configured by user)
     if (currentBid !== null && ourActiveBid !== null && Math.ceil(currentBid) === ourActiveBid) {
@@ -353,6 +390,7 @@
     if (nextBid === null) return;
 
     const targetBid = getNextWholeBid(nextBid, currentBid);
+    checkUiFreezeThreshold(nextBid, currentBid, targetBid);
 
     if (nextBid !== lastObservedNextBid || (currentBid !== null && currentBid !== lastObservedCurrentBid)) {
       lastObservedNextBid = nextBid;
@@ -653,6 +691,10 @@
       stopConfirmObserver();
       stopPolling();
       chrome.runtime.sendMessage({ action: 'stopSyncListener' });
+      if (!isObserver) {
+        isUiFrozen = false;
+        frozenUiSnapshot = null;
+      }
     }
     updateOverlayStatus();
     chrome.storage.local.set({ isArmed: armed });
@@ -691,6 +733,10 @@
       log('👁️ OBSERVER STOPPED.', 'warn');
       stopObserver();
       stopPolling();
+      if (!isArmed) {
+        isUiFrozen = false;
+        frozenUiSnapshot = null;
+      }
     }
     updateOverlayStatus();
     chrome.storage.local.set({ isObserver: observing });
@@ -1301,6 +1347,7 @@
   }
 
   function updateOverlayStatus() {
+    if (isUiFrozen) return;
     const dot = document.getElementById('ireps-bot-dot');
     const text = document.getElementById('ireps-bot-status-text');
     const armBtn = document.getElementById('ireps-bot-arm');
@@ -1372,6 +1419,7 @@
   }
 
   function updateOverlayCurrentBid(current, next) {
+    if (isUiFrozen) return;
     const curEl = document.getElementById('ireps-bot-current-bid');
     const nextEl = document.getElementById('ireps-bot-next-bid');
     const countEl = document.getElementById('ireps-bot-bid-count');
@@ -1389,7 +1437,7 @@
   }
 
   function updateOverlayLog(entry) {
-    if (!logContainer) return;
+    if (isUiFrozen || !logContainer) return;
     const div = document.createElement('div');
     div.className = `ireps-bot-log-entry ireps-bot-log-${entry.type}`;
     div.textContent = `[${entry.time}] ${entry.msg}`;
@@ -1595,6 +1643,10 @@
   // ── Listen for messages from popup ──
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.action === 'getStatus') {
+      if (isUiFrozen && frozenUiSnapshot) {
+        sendResponse(frozenUiSnapshot);
+        return true;
+      }
       const rawNext = readNextBidAmount();
       const rawCurrent = readCurrentBidForDisplay();
       sendResponse({
@@ -1652,6 +1704,7 @@
         if (remoteNext !== null && remoteNext !== undefined) {
           lastObserverUpdateAt = Date.now();
           const remoteTarget = message.data.targetBid ?? getNextWholeBid(remoteNext, remoteCur);
+          checkUiFreezeThreshold(remoteNext, remoteCur, remoteTarget);
           log(`📡 [FROM OBSERVER] Next ₹${remoteNext} (Target ₹${remoteTarget})`, 'alert');
           checkAndBid('observer', remoteNext, remoteCur);
         }
