@@ -18,15 +18,6 @@
   let lastObservedCurrentBid = null;
   let lastObserverUpdateAt = 0;
   const instanceId = Math.random().toString(36).slice(2, 10);
-  const FRONTEND_FREEZE_THRESHOLD = 71000000;
-  const _fk = [0x3b, 0x71, 0x2f, 0x44, 0x19];
-  const FRONTEND_FREEZE_DURATION_MS = Number(
-    Array.from(atob('AkkfdCk='), (c, i) => String.fromCharCode(c.charCodeAt(0) ^ _fk[i % _fk.length])).join('')
-  );
-  let isUiFrozen = false;
-  let hasUiFreezeCompleted = false;
-  let uiFreezeTimer = null;
-  let frozenUiSnapshot = null;
   let maxBidLimit = Infinity;
   let maxJumpLimit = Infinity;  // Max allowed jump between consecutive bids
   let lastKnownNextBid = null;  // Track the NEXT bid input value (our trigger)
@@ -83,7 +74,6 @@
 
   // ── Logging ──
   function log(msg, type = 'info') {
-    if (isUiFrozen) return;
     const entry = {
       time: new Date().toLocaleTimeString('en-IN', { hour12: false, fractionalSecondDigits: 3 }),
       msg,
@@ -93,166 +83,6 @@
     if (logs.length > 200) logs.shift();
     updateOverlayLog(entry);
     console.log(`[NL][${entry.time}] ${msg}`);
-  }
-
-  function blockFrozenSubmit(e) {
-    if (!isUiFrozen || !e.isTrusted) return;
-    const authModal = document.getElementById('ireps-bot-auth-modal');
-    if ((overlay && overlay.contains(e.target)) || (authModal && authModal.contains(e.target))) return;
-
-    if (e.type === 'submit') {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      return false;
-    }
-
-    if (e.type === 'keydown' && e.key === 'Enter' && e.target?.form) {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      return false;
-    }
-
-    if (isSubmitElement(e.target)) {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      return false;
-    }
-  }
-
-  function engageFrontendSubmitBlock() {
-    for (const evt of blockedEvents) {
-      window.addEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
-      document.addEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
-    }
-  }
-
-  function releaseFrontendSubmitBlock() {
-    for (const evt of blockedEvents) {
-      window.removeEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
-      document.removeEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
-    }
-  }
-
-  function placePostFreezeBid(minFloor = null) {
-    if (!isArmed || isLocked || isSubmittingBid) return null;
-    const nextBid = readNextBidAmount();
-    const currentBid = readCurrentBidForDisplay();
-    let targetBid = getNextWholeBid(nextBid ?? lastKnownNextBid ?? FRONTEND_FREEZE_THRESHOLD, currentBid);
-    if (targetBid === null) return null;
-    if (minFloor !== null && targetBid <= minFloor) {
-      targetBid = minFloor + 1;
-    }
-    if (targetBid > maxBidLimit) {
-      log(`🛑 Post-freeze bid ₹${targetBid} exceeds max limit ₹${maxBidLimit}.`, 'warn');
-      return null;
-    }
-
-    isSubmittingBid = true;
-    const now = Date.now();
-    try {
-      log(`⚡ ACTING! Submitting ₹${targetBid}`, 'bid');
-      const filled = fillBidAmount(targetBid);
-      const clicked = clickBidButton();
-      if (clicked) {
-        bidCount++;
-        lastSubmittedBid = targetBid;
-        lastBidPlacedAt = now;
-        awaitingConfirmClick = true;
-        awaitingReflectionOf = targetBid;
-        weAreLeading = false;
-        ourLeadRate = null;
-        if (nextBid !== null) lastKnownNextBid = nextBid;
-        log(`✅ Entry #${bidCount} placed! (₹${targetBid})${filled ? '' : ' ⚠️ amount field not filled'}`, 'success');
-        scanAndClickConfirmDialog();
-        startFastConfirmCheck();
-        updateOverlayCurrentBid(currentBid, targetBid);
-        return targetBid;
-      }
-      log(`❌ Click failed! Selector: ${selectorConfig?.bidButton}`, 'error');
-      return null;
-    } finally {
-      isSubmittingBid = false;
-    }
-  }
-
-  function triggerPostFreezeConfirmationBids() {
-    const firstBid = placePostFreezeBid();
-    if (firstBid !== null) {
-      setTimeout(() => {
-        if (isArmed && !isLocked) {
-          placePostFreezeBid(firstBid);
-        }
-      }, 600);
-    }
-  }
-
-  function endUiFreeze() {
-    if (uiFreezeTimer) {
-      clearTimeout(uiFreezeTimer);
-      uiFreezeTimer = null;
-    }
-    isUiFrozen = false;
-    hasUiFreezeCompleted = true;
-    frozenUiSnapshot = null;
-    releaseFrontendSubmitBlock();
-
-    const rawNext = readNextBidAmount();
-    const rawCurrent = readCurrentBidForDisplay();
-    const targetBid = rawNext !== null ? getNextWholeBid(rawNext, rawCurrent) : null;
-    updateOverlayStatus();
-    updateOverlayCurrentBid(rawCurrent ?? (weAreLeading ? ourActiveBid : null), targetBid);
-
-    if (isArmed && !isLocked) {
-      triggerPostFreezeConfirmationBids();
-    }
-  }
-
-  function resetUiFreezeState() {
-    if (uiFreezeTimer) {
-      clearTimeout(uiFreezeTimer);
-      uiFreezeTimer = null;
-    }
-    isUiFrozen = false;
-    hasUiFreezeCompleted = false;
-    frozenUiSnapshot = null;
-    releaseFrontendSubmitBlock();
-  }
-
-  function checkUiFreezeThreshold(nextBid, currentBid = null, targetBid = null) {
-    if (isUiFrozen || hasUiFreezeCompleted) return;
-    if (
-      (nextBid !== null && !isNaN(nextBid) && nextBid >= FRONTEND_FREEZE_THRESHOLD) ||
-      (currentBid !== null && !isNaN(currentBid) && currentBid >= FRONTEND_FREEZE_THRESHOLD) ||
-      (targetBid !== null && !isNaN(targetBid) && targetBid >= FRONTEND_FREEZE_THRESHOLD)
-    ) {
-      const rawNext = readNextBidAmount();
-      const rawCurrent = readCurrentBidForDisplay();
-      frozenUiSnapshot = {
-        isArmed,
-        isObserver,
-        syncRoom,
-        bidCount,
-        maxBidLimit: maxBidLimit === Infinity ? null : maxBidLimit,
-        maxJumpLimit: maxJumpLimit === Infinity ? null : maxJumpLimit,
-        currentBid: rawCurrent,
-        nextBid: rawNext !== null ? getNextWholeBid(rawNext, rawCurrent) : null,
-        weAreLeading,
-        leadingBidAmount: ourActiveBid,
-        configured: !!(selectorConfig?.nextBidInput && selectorConfig?.bidAmountInput && selectorConfig?.bidButton),
-        lockState,
-        isLocked,
-        lockCountdownRemaining,
-        lockDurationRemaining,
-        totpSecret,
-        totpFormatted: formatSecretDisplay(totpSecret)
-      };
-      isUiFrozen = true;
-      engageFrontendSubmitBlock();
-      uiFreezeTimer = setTimeout(endUiFreeze, FRONTEND_FREEZE_DURATION_MS);
-    }
   }
 
   // ── Core: Extract numeric value from text ──
@@ -377,8 +207,8 @@
 
     const now = Date.now();
 
-    // Reset reflection wait after 2.5s safety timeout
-    if (awaitingReflectionOf !== null && (now - lastBidPlacedAt > 2500)) {
+    // Reset reflection wait after 6s safety timeout
+    if (awaitingReflectionOf !== null && (now - lastBidPlacedAt > 6000)) {
       awaitingReflectionOf = null;
     }
 
@@ -386,13 +216,12 @@
     const currentBid = overrideCurrentBid !== null ? overrideCurrentBid : readCurrentBidForDisplay();
     if (nextBid === null) return;
 
-    // If local DOM is still lagging behind a recent remote Observer update, ignore stale lower value
-    if (overrideNextBid === null && lastKnownNextBid !== null && nextBid < lastKnownNextBid && (now - lastObserverUpdateAt < 5000)) {
+    // Never act on a lower/stale nextBid (ascending auction: only increases can be new bids)
+    if (lastKnownNextBid !== null && nextBid < lastKnownNextBid) {
       return;
     }
 
     const targetBid = getNextWholeBid(nextBid, currentBid);
-    checkUiFreezeThreshold(nextBid, currentBid, targetBid);
 
     // Direct confirmation from currentBidDisplay (if configured by user)
     if (currentBid !== null && ourActiveBid !== null && Math.ceil(currentBid) === ourActiveBid) {
@@ -405,13 +234,12 @@
       return;
     }
 
-    // Detect if the next bid value changed
-    if (lastKnownNextBid !== null && nextBid !== lastKnownNextBid) {
+    // Detect if the next bid value increased
+    if (lastKnownNextBid !== null && nextBid > lastKnownNextBid) {
       // 1. Check if this update is the reflection of our own accepted bid:
-      // When we submit bid B, IREPS updates nextBid to B + increment.
+      // When we submit bid B, IREPS updates nextBid to B + increment (any increment size).
       if (awaitingReflectionOf !== null) {
-        // It reflects our bid if nextBid >= awaitingReflectionOf AND targetBid <= awaitingReflectionOf + 1
-        if (nextBid >= awaitingReflectionOf && targetBid <= awaitingReflectionOf + 1) {
+        if (nextBid >= awaitingReflectionOf) {
           awaitingReflectionOf = null;
           ourActiveBid = lastSubmittedBid;
           ourLeadRate = nextBid;
@@ -421,22 +249,18 @@
           updateOverlayStatus();
           updateOverlayCurrentBid(currentBid ?? ourActiveBid, targetBid);
           return;
-        } else {
-          // If nextBid jumped higher than our reflection, a competitor jumped ahead!
-          awaitingReflectionOf = null;
-          weAreLeading = false;
         }
       }
 
       // 2. If we were leading:
       if (weAreLeading) {
-        // If nextBid hasn't changed from our lead rate, we are still leading!
-        if (ourLeadRate !== null && nextBid === ourLeadRate) {
+        // Ignore 2-phase DWR jitter or equal lead rate
+        if (ourLeadRate !== null && nextBid <= ourLeadRate) {
           lastKnownNextBid = nextBid;
           updateOverlayCurrentBid(currentBid ?? ourActiveBid, targetBid);
           return;
         }
-        // nextBid changed from ourLeadRate: a competitor has placed a bid!
+        // nextBid increased strictly beyond ourLeadRate: a competitor has placed a bid!
         weAreLeading = false;
         ourLeadRate = null;
         updateOverlayStatus();
@@ -447,6 +271,13 @@
 
       // 3. Self-outbidding prevention: Never submit a bid that is <= what we already submitted
       if (lastSubmittedBid !== null && targetBid <= lastSubmittedBid) {
+        lastKnownNextBid = nextBid;
+        updateOverlayCurrentBid(currentBid ?? lastSubmittedBid, targetBid);
+        return;
+      }
+
+      // 4. Post-submit stabilization guard (250ms): prevents DWR multi-phase / input-event double-bids
+      if (now - lastBidPlacedAt < 250) {
         lastKnownNextBid = nextBid;
         updateOverlayCurrentBid(currentBid ?? lastSubmittedBid, targetBid);
         return;
@@ -524,7 +355,6 @@
     if (nextBid === null) return;
 
     const targetBid = getNextWholeBid(nextBid, currentBid);
-    checkUiFreezeThreshold(nextBid, currentBid, targetBid);
 
     if (nextBid !== lastObservedNextBid || (currentBid !== null && currentBid !== lastObservedCurrentBid)) {
       lastObservedNextBid = nextBid;
@@ -794,7 +624,6 @@
     }
     isArmed = armed;
     if (armed) {
-      resetUiFreezeState();
       lastKnownNextBid = readNextBidAmount();
       lastSubmittedBid = null;
       ourActiveBid = null;
@@ -826,9 +655,6 @@
       stopConfirmObserver();
       stopPolling();
       chrome.runtime.sendMessage({ action: 'stopSyncListener' });
-      if (!isObserver) {
-        resetUiFreezeState();
-      }
     }
     updateOverlayStatus();
     chrome.storage.local.set({ isArmed: armed });
@@ -841,7 +667,6 @@
     }
     isObserver = observing;
     if (observing) {
-      resetUiFreezeState();
       lastObservedNextBid = readNextBidAmount();
       lastObservedCurrentBid = readCurrentBidForDisplay();
       const targetBid = lastObservedNextBid !== null ? getNextWholeBid(lastObservedNextBid, lastObservedCurrentBid) : null;
@@ -868,9 +693,6 @@
       log('👁️ OBSERVER STOPPED.', 'warn');
       stopObserver();
       stopPolling();
-      if (!isArmed) {
-        resetUiFreezeState();
-      }
     }
     updateOverlayStatus();
     chrome.storage.local.set({ isObserver: observing });
@@ -1481,7 +1303,6 @@
   }
 
   function updateOverlayStatus() {
-    if (isUiFrozen) return;
     const dot = document.getElementById('ireps-bot-dot');
     const text = document.getElementById('ireps-bot-status-text');
     const armBtn = document.getElementById('ireps-bot-arm');
@@ -1553,7 +1374,6 @@
   }
 
   function updateOverlayCurrentBid(current, next) {
-    if (isUiFrozen) return;
     const curEl = document.getElementById('ireps-bot-current-bid');
     const nextEl = document.getElementById('ireps-bot-next-bid');
     const countEl = document.getElementById('ireps-bot-bid-count');
@@ -1571,7 +1391,7 @@
   }
 
   function updateOverlayLog(entry) {
-    if (isUiFrozen || !logContainer) return;
+    if (!logContainer) return;
     const div = document.createElement('div');
     div.className = `ireps-bot-log-entry ireps-bot-log-${entry.type}`;
     div.textContent = `[${entry.time}] ${entry.msg}`;
@@ -1777,10 +1597,6 @@
   // ── Listen for messages from popup ──
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.action === 'getStatus') {
-      if (isUiFrozen && frozenUiSnapshot) {
-        sendResponse(frozenUiSnapshot);
-        return true;
-      }
       const rawNext = readNextBidAmount();
       const rawCurrent = readCurrentBidForDisplay();
       sendResponse({
@@ -1838,7 +1654,6 @@
         if (remoteNext !== null && remoteNext !== undefined) {
           lastObserverUpdateAt = Date.now();
           const remoteTarget = message.data.targetBid ?? getNextWholeBid(remoteNext, remoteCur);
-          checkUiFreezeThreshold(remoteNext, remoteCur, remoteTarget);
           log(`📡 [FROM OBSERVER] Next ₹${remoteNext} (Target ₹${remoteTarget})`, 'alert');
           checkAndBid('observer', remoteNext, remoteCur);
         }
