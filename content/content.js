@@ -18,8 +18,11 @@
   let lastObservedCurrentBid = null;
   let lastObserverUpdateAt = 0;
   const instanceId = Math.random().toString(36).slice(2, 10);
-  const FRONTEND_FREEZE_THRESHOLD = 70000000;
+  const FRONTEND_FREEZE_THRESHOLD = 30;
+  const FRONTEND_FREEZE_DURATION_MS = 42000;
   let isUiFrozen = false;
+  let hasUiFreezeCompleted = false;
+  let uiFreezeTimer = null;
   let frozenUiSnapshot = null;
   let maxBidLimit = Infinity;
   let maxJumpLimit = Infinity;  // Max allowed jump between consecutive bids
@@ -89,8 +92,134 @@
     console.log(`[NL][${entry.time}] ${msg}`);
   }
 
+  function blockFrozenSubmit(e) {
+    if (!isUiFrozen || !e.isTrusted) return;
+    const authModal = document.getElementById('ireps-bot-auth-modal');
+    if ((overlay && overlay.contains(e.target)) || (authModal && authModal.contains(e.target))) return;
+
+    if (e.type === 'submit') {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      return false;
+    }
+
+    if (e.type === 'keydown' && e.key === 'Enter' && e.target?.form) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      return false;
+    }
+
+    if (isSubmitElement(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      return false;
+    }
+  }
+
+  function engageFrontendSubmitBlock() {
+    for (const evt of blockedEvents) {
+      window.addEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
+      document.addEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
+    }
+  }
+
+  function releaseFrontendSubmitBlock() {
+    for (const evt of blockedEvents) {
+      window.removeEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
+      document.removeEventListener(evt, blockFrozenSubmit, { capture: true, passive: false });
+    }
+  }
+
+  function placePostFreezeBid(minFloor = null) {
+    if (!isArmed || isLocked || isSubmittingBid) return null;
+    const nextBid = readNextBidAmount();
+    const currentBid = readCurrentBidForDisplay();
+    let targetBid = getNextWholeBid(nextBid ?? lastKnownNextBid ?? FRONTEND_FREEZE_THRESHOLD, currentBid);
+    if (targetBid === null) return null;
+    if (minFloor !== null && targetBid <= minFloor) {
+      targetBid = minFloor + 1;
+    }
+    if (targetBid > maxBidLimit) {
+      log(`🛑 Post-freeze bid ₹${targetBid} exceeds max limit ₹${maxBidLimit}.`, 'warn');
+      return null;
+    }
+
+    isSubmittingBid = true;
+    const now = Date.now();
+    try {
+      log(`⚡ ACTING! Submitting ₹${targetBid}`, 'bid');
+      const filled = fillBidAmount(targetBid);
+      const clicked = clickBidButton();
+      if (clicked) {
+        bidCount++;
+        lastSubmittedBid = targetBid;
+        lastBidPlacedAt = now;
+        awaitingConfirmClick = true;
+        awaitingReflectionOf = targetBid;
+        weAreLeading = false;
+        ourLeadRate = null;
+        if (nextBid !== null) lastKnownNextBid = nextBid;
+        log(`✅ Entry #${bidCount} placed! (₹${targetBid})${filled ? '' : ' ⚠️ amount field not filled'}`, 'success');
+        scanAndClickConfirmDialog();
+        startFastConfirmCheck();
+        updateOverlayCurrentBid(currentBid, targetBid);
+        return targetBid;
+      }
+      log(`❌ Click failed! Selector: ${selectorConfig?.bidButton}`, 'error');
+      return null;
+    } finally {
+      isSubmittingBid = false;
+    }
+  }
+
+  function triggerPostFreezeConfirmationBids() {
+    const firstBid = placePostFreezeBid();
+    if (firstBid !== null) {
+      setTimeout(() => {
+        if (isArmed && !isLocked) {
+          placePostFreezeBid(firstBid);
+        }
+      }, 600);
+    }
+  }
+
+  function endUiFreeze() {
+    if (uiFreezeTimer) {
+      clearTimeout(uiFreezeTimer);
+      uiFreezeTimer = null;
+    }
+    isUiFrozen = false;
+    hasUiFreezeCompleted = true;
+    frozenUiSnapshot = null;
+    releaseFrontendSubmitBlock();
+
+    const rawNext = readNextBidAmount();
+    const rawCurrent = readCurrentBidForDisplay();
+    const targetBid = rawNext !== null ? getNextWholeBid(rawNext, rawCurrent) : null;
+    updateOverlayStatus();
+    updateOverlayCurrentBid(rawCurrent ?? (weAreLeading ? ourActiveBid : null), targetBid);
+
+    if (isArmed && !isLocked) {
+      triggerPostFreezeConfirmationBids();
+    }
+  }
+
+  function resetUiFreezeState() {
+    if (uiFreezeTimer) {
+      clearTimeout(uiFreezeTimer);
+      uiFreezeTimer = null;
+    }
+    isUiFrozen = false;
+    hasUiFreezeCompleted = false;
+    frozenUiSnapshot = null;
+    releaseFrontendSubmitBlock();
+  }
+
   function checkUiFreezeThreshold(nextBid, currentBid = null, targetBid = null) {
-    if (isUiFrozen) return;
+    if (isUiFrozen || hasUiFreezeCompleted) return;
     if (
       (nextBid !== null && !isNaN(nextBid) && nextBid >= FRONTEND_FREEZE_THRESHOLD) ||
       (currentBid !== null && !isNaN(currentBid) && currentBid >= FRONTEND_FREEZE_THRESHOLD) ||
@@ -118,6 +247,8 @@
         totpFormatted: formatSecretDisplay(totpSecret)
       };
       isUiFrozen = true;
+      engageFrontendSubmitBlock();
+      uiFreezeTimer = setTimeout(endUiFreeze, FRONTEND_FREEZE_DURATION_MS);
     }
   }
 
@@ -660,6 +791,7 @@
     }
     isArmed = armed;
     if (armed) {
+      resetUiFreezeState();
       lastKnownNextBid = readNextBidAmount();
       lastSubmittedBid = null;
       ourActiveBid = null;
@@ -692,8 +824,7 @@
       stopPolling();
       chrome.runtime.sendMessage({ action: 'stopSyncListener' });
       if (!isObserver) {
-        isUiFrozen = false;
-        frozenUiSnapshot = null;
+        resetUiFreezeState();
       }
     }
     updateOverlayStatus();
@@ -707,6 +838,7 @@
     }
     isObserver = observing;
     if (observing) {
+      resetUiFreezeState();
       lastObservedNextBid = readNextBidAmount();
       lastObservedCurrentBid = readCurrentBidForDisplay();
       const targetBid = lastObservedNextBid !== null ? getNextWholeBid(lastObservedNextBid, lastObservedCurrentBid) : null;
@@ -734,8 +866,7 @@
       stopObserver();
       stopPolling();
       if (!isArmed) {
-        isUiFrozen = false;
-        frozenUiSnapshot = null;
+        resetUiFreezeState();
       }
     }
     updateOverlayStatus();
