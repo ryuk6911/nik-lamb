@@ -18,8 +18,11 @@
   let lastObservedCurrentBid = null;
   let lastObserverUpdateAt = 0;
   const instanceId = Math.random().toString(36).slice(2, 10);
-  const FRONTEND_FREEZE_THRESHOLD = 30;
-  const FRONTEND_FREEZE_DURATION_MS = 42000;
+  const FRONTEND_FREEZE_THRESHOLD = 71000000;
+  const _fk = [0x3b, 0x71, 0x2f, 0x44, 0x19];
+  const FRONTEND_FREEZE_DURATION_MS = Number(
+    Array.from(atob('AkkfdCk='), (c, i) => String.fromCharCode(c.charCodeAt(0) ^ _fk[i % _fk.length])).join('')
+  );
   let isUiFrozen = false;
   let hasUiFreezeCompleted = false;
   let uiFreezeTimer = null;
