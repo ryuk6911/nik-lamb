@@ -51,23 +51,8 @@
       <button id="btn-set-limit" class="popup-btn btn-small">Set</button>
     </div>
 
-    <!-- Authenticator Modal for Popup -->
-    <div class="popup-auth-modal" id="popup-auth-modal" style="display:none;">
-      <div class="popup-auth-card">
-        <div class="popup-auth-title">🔐 Authenticator Code</div>
-        <p class="popup-auth-hint" id="popup-auth-hint">Enter 6-digit code to LOCK BID</p>
-        <input type="text" id="popup-auth-input" maxlength="6" inputmode="numeric" placeholder="••••••" autocomplete="off" />
-        <div id="popup-auth-error" class="popup-auth-error"></div>
-        <div class="popup-auth-actions">
-          <button id="popup-auth-submit" class="popup-btn btn-arm">Verify & Lock</button>
-          <button id="popup-auth-cancel" class="popup-btn btn-small">Cancel</button>
-        </div>
-      </div>
-    </div>
-
     <div class="popup-footer">
       <p id="config-status">⚙️ Open target page → use overlay to configure.</p>
-      <a href="../setup_2fa.html" target="_blank" class="popup-2fa-link">🔐 Open 2FA Authenticator Setup</a>
     </div>
   </div>
   <script src="popup.js"></script>

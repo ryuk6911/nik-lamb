@@ -60,10 +60,6 @@
     'submit', 'keydown'
   ];
 
-  // ── Google Authenticator (TOTP) State (Hardcoded Key) ──
-  const totpSecret = 'SKP63DSLYZ4MH6DY4FM5WNQJW2RLK5NK';
-  let authModalMode = 'lock'; // 'lock' | 'unlock' | 'arm'
-
   // ── Default selector hints (user will configure these) ──
   const DEFAULT_SELECTORS = {
     currentBidDisplay: '', // Element showing the current highest bid (display only)
@@ -521,7 +517,6 @@
       return false;
     }
 
-    const authModal = document.getElementById('ireps-bot-auth-modal');
     const configuredBidBtn = selectorConfig?.bidButton ? getEl(selectorConfig.bidButton) : null;
 
     // Scan all potential confirm buttons on the page
@@ -532,7 +527,6 @@
     for (const btn of candidates) {
       if (!isVisible(btn)) continue;
       if (overlay && overlay.contains(btn)) continue;
-      if (authModal && authModal.contains(btn)) continue;
       if (configuredBidBtn && (btn === configuredBidBtn || configuredBidBtn.contains(btn))) continue;
 
       const text = (btn.value || btn.textContent || '').trim().toLowerCase();
@@ -699,248 +693,12 @@
   }
 
   // ═══════════════════════════════════════════════════
-  //  GOOGLE AUTHENTICATOR (RFC 6238 TOTP Engine)
-  // ═══════════════════════════════════════════════════
-
-  function sha1(bytes) {
-    function rotl(n, s) { return (n << s) | (n >>> (32 - s)); }
-    const len = bytes.length;
-    const bitLen = len * 8;
-    const wordCount = ((len + 8) >> 6) + 1;
-    const words = new Uint32Array(wordCount * 16);
-    for (let i = 0; i < len; i++) {
-      words[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
-    }
-    words[len >> 2] |= 0x80 << (24 - (len % 4) * 8);
-    words[words.length - 1] = bitLen & 0xffffffff;
-    words[words.length - 2] = Math.floor(bitLen / 0x100000000);
-
-    let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
-    const w = new Uint32Array(80);
-
-    for (let i = 0; i < words.length; i += 16) {
-      for (let j = 0; j < 16; j++) w[j] = words[i + j];
-      for (let j = 16; j < 80; j++) w[j] = rotl(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
-
-      let a = h0, b = h1, c = h2, d = h3, e = h4;
-      for (let j = 0; j < 80; j++) {
-        let f, k;
-        if (j < 20) { f = (b & c) | ((~b) & d); k = 0x5a827999; }
-        else if (j < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
-        else if (j < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
-        else { f = b ^ c ^ d; k = 0xca62c1d6; }
-        const temp = (rotl(a, 5) + f + e + k + w[j]) | 0;
-        e = d; d = c; c = rotl(b, 30); b = a; a = temp;
-      }
-      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
-    }
-    const result = new Uint8Array(20);
-    const hs = [h0, h1, h2, h3, h4];
-    for (let i = 0; i < 5; i++) {
-      result[i * 4] = (hs[i] >>> 24) & 0xff;
-      result[i * 4 + 1] = (hs[i] >>> 16) & 0xff;
-      result[i * 4 + 2] = (hs[i] >>> 8) & 0xff;
-      result[i * 4 + 3] = hs[i] & 0xff;
-    }
-    return result;
-  }
-
-  function hmacSha1(key, message) {
-    let k = new Uint8Array(key);
-    if (k.length > 64) k = sha1(k);
-    const paddedKey = new Uint8Array(64);
-    paddedKey.set(k);
-    const iPad = new Uint8Array(64);
-    const oPad = new Uint8Array(64);
-    for (let i = 0; i < 64; i++) {
-      iPad[i] = paddedKey[i] ^ 0x36;
-      oPad[i] = paddedKey[i] ^ 0x5c;
-    }
-    const innerMsg = new Uint8Array(64 + message.length);
-    innerMsg.set(iPad);
-    innerMsg.set(message, 64);
-    const innerHash = sha1(innerMsg);
-
-    const outerMsg = new Uint8Array(64 + 20);
-    outerMsg.set(oPad);
-    outerMsg.set(innerHash, 64);
-    return sha1(outerMsg);
-  }
-
-  function base32ToBytes(b32) {
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-    const clean = String(b32 || '').toUpperCase().replace(/[=\s-]/g, '');
-    let bits = 0, val = 0;
-    const bytes = [];
-    for (let i = 0; i < clean.length; i++) {
-      const idx = alphabet.indexOf(clean[i]);
-      if (idx === -1) continue;
-      val = (val << 5) | idx;
-      bits += 5;
-      if (bits >= 8) {
-        bytes.push((val >>> (bits - 8)) & 0xff);
-        bits -= 8;
-      }
-    }
-    return new Uint8Array(bytes);
-  }
-
-  function computeTotp(secret, timeSec = Date.now() / 1000) {
-    const keyBytes = base32ToBytes(secret);
-    if (keyBytes.length === 0) return '';
-    const counter = Math.floor(timeSec / 30);
-    const counterBytes = new Uint8Array(8);
-    let tmp = counter;
-    for (let i = 7; i >= 0; i--) {
-      counterBytes[i] = tmp & 0xff;
-      tmp = Math.floor(tmp / 256);
-    }
-    const hmac = hmacSha1(keyBytes, counterBytes);
-    const offset = hmac[19] & 0x0f;
-    const code = ((hmac[offset] & 0x7f) << 24) |
-                 ((hmac[offset + 1] & 0xff) << 16) |
-                 ((hmac[offset + 2] & 0xff) << 8) |
-                 (hmac[offset + 3] & 0xff);
-    return String(code % 1000000).padStart(6, '0');
-  }
-
-  function verifyTotp(inputCode, secret) {
-    const clean = String(inputCode || '').replace(/\D/g, '').trim();
-    if (clean.length !== 6) return false;
-    const now = Date.now() / 1000;
-    for (const delta of [-30, 0, 30]) {
-      if (clean === computeTotp(secret, now + delta)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function formatSecretDisplay(secret) {
-    return String(secret || '').replace(/(.{4})/g, '$1 ').trim();
-  }
-
-  // ── Authentication Modal on Page (Lock & Unlock) ──
-  function openAuthModalOnPage(mode = 'lock') {
-    authModalMode = mode;
-    let modal = document.getElementById('ireps-bot-auth-modal');
-    if (!modal) {
-      modal = document.createElement('div');
-      modal.id = 'ireps-bot-auth-modal';
-      modal.innerHTML = `
-        <div id="ireps-bot-auth-card">
-          <div class="ireps-bot-auth-icon">🔐</div>
-          <h3 class="ireps-bot-auth-heading">Google Authenticator</h3>
-          <p id="ireps-bot-auth-subtext" class="ireps-bot-auth-subtext">Enter the 6-digit code to initiate LOCK BID</p>
-          <input type="text" id="ireps-bot-auth-code-input" maxlength="6" inputmode="numeric" pattern="[0-9]*" placeholder="••••••" autocomplete="off" />
-          <div id="ireps-bot-auth-error-msg" class="ireps-bot-auth-error"></div>
-          <div class="ireps-bot-auth-modal-btns">
-            <button id="ireps-bot-auth-verify-btn" class="ireps-bot-btn ireps-bot-btn-arm" type="button">⚡ Verify & Lock</button>
-            <button id="ireps-bot-auth-cancel-btn" class="ireps-bot-btn ireps-bot-btn-disarm" type="button">Cancel</button>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(modal);
-
-      const input = modal.querySelector('#ireps-bot-auth-code-input');
-      const errorMsg = modal.querySelector('#ireps-bot-auth-error-msg');
-      const verifyBtn = modal.querySelector('#ireps-bot-auth-verify-btn');
-      const cancelBtn = modal.querySelector('#ireps-bot-auth-cancel-btn');
-
-      const doVerify = () => {
-        const code = input.value.trim();
-        if (code.length !== 6) {
-          errorMsg.textContent = 'Please enter all 6 digits';
-          return;
-        }
-        if (verifyTotp(code, totpSecret)) {
-          closeAuthModalOnPage();
-          if (authModalMode === 'arm') {
-            setArmed(true);
-            log('⚡ Armed via Authenticator.', 'success');
-          } else if (authModalMode === 'unlock') {
-            cancelLockSequence('Unlocked via Authenticator');
-            log('🔓 Static lock released via Authenticator.', 'success');
-          } else {
-            startLockSequence();
-          }
-        } else {
-          errorMsg.textContent = '❌ Invalid Authenticator Code';
-          input.value = '';
-          input.focus();
-        }
-      };
-
-      verifyBtn.addEventListener('click', doVerify);
-      cancelBtn.addEventListener('click', closeAuthModalOnPage);
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') doVerify();
-        if (e.key === 'Escape') closeAuthModalOnPage();
-      });
-      input.addEventListener('input', () => {
-        if (input.value.length === 6) doVerify();
-      });
-    }
-
-    const subtext = modal.querySelector('#ireps-bot-auth-subtext');
-    const verifyBtn = modal.querySelector('#ireps-bot-auth-verify-btn');
-    if (authModalMode === 'arm') {
-      if (subtext) subtext.textContent = 'Enter the 6-digit code to ARM auto-bidder';
-      if (verifyBtn) verifyBtn.textContent = '⚡ Verify & Arm';
-    } else if (authModalMode === 'unlock') {
-      if (subtext) subtext.textContent = 'Enter the 6-digit code to UNLOCK BID';
-      if (verifyBtn) verifyBtn.textContent = '🔓 Verify & Unlock';
-    } else {
-      if (subtext) subtext.textContent = 'Enter the 6-digit code to initiate LOCK BID';
-      if (verifyBtn) verifyBtn.textContent = '⚡ Verify & Lock';
-    }
-
-    modal.style.display = 'flex';
-    const input = modal.querySelector('#ireps-bot-auth-code-input');
-    const errorMsg = modal.querySelector('#ireps-bot-auth-error-msg');
-    if (errorMsg) errorMsg.textContent = '';
-    if (input) {
-      input.value = '';
-      setTimeout(() => input.focus(), 60);
-    }
-  }
-
-  function closeAuthModalOnPage() {
-    const modal = document.getElementById('ireps-bot-auth-modal');
-    if (modal) modal.style.display = 'none';
-  }
-
-  function renderSetupQrCode() {
-    const qrContainer = document.getElementById('ireps-bot-qrcode');
-    const secretDisplay = document.getElementById('ireps-bot-secret-display');
-    if (secretDisplay) secretDisplay.textContent = formatSecretDisplay(totpSecret);
-    if (!qrContainer) return;
-    qrContainer.innerHTML = '';
-    const uri = `otpauth://totp/Nik-lamb:bidder?secret=${totpSecret}&issuer=Nik-lamb&algorithm=SHA1&digits=6&period=30`;
-    if (typeof QRCode !== 'undefined') {
-      try {
-        new QRCode(qrContainer, {
-          text: uri,
-          width: 130,
-          height: 130,
-          colorDark: '#000000',
-          colorLight: '#ffffff',
-          correctLevel: QRCode.CorrectLevel.M
-        });
-      } catch (e) {
-        console.error('[NL] QR code render error:', e);
-      }
-    }
-  }
-
-  // ═══════════════════════════════════════════════════
   //  STATIC BID LOCK SYSTEM (5s delay -> 45s freeze)
   // ═══════════════════════════════════════════════════
 
   function isSubmitElement(el) {
     if (!el) return false;
-    const authModal = document.getElementById('ireps-bot-auth-modal');
-    if ((overlay && overlay.contains(el)) || (authModal && authModal.contains(el))) return false;
+    if (overlay && overlay.contains(el)) return false;
 
     // Check configured bidButton selector
     if (selectorConfig?.bidButton) {
@@ -965,8 +723,7 @@
 
   function blockPageInteraction(e) {
     if (!isLocked) return;
-    const authModal = document.getElementById('ireps-bot-auth-modal');
-    if ((overlay && overlay.contains(e.target)) || (authModal && authModal.contains(e.target))) return;
+    if (overlay && overlay.contains(e.target)) return;
 
     // Prevent form submission events
     if (e.type === 'submit') {
@@ -996,7 +753,6 @@
   function startLockSequence() {
     if (lockState !== 'idle') return;
 
-    closeAuthModalOnPage();
     lockState = 'countdown';
     lockCountdownRemaining = lockDelay;
     updateOverlayStatus();
@@ -1171,24 +927,6 @@
             <input type="text" id="ireps-bot-sync-room" value="nl-sync-default" placeholder="nl-sync-default" />
           </div>
 
-          <!-- Google Authenticator 2FA Setup -->
-          <div class="ireps-bot-auth-setup-section">
-            <div class="ireps-bot-auth-setup-title">🔐 Google Authenticator (2FA)</div>
-            <p class="ireps-bot-setup-hint">Scan with Google Authenticator or enter key:</p>
-            <div class="ireps-bot-qr-wrapper">
-              <div id="ireps-bot-qrcode" class="ireps-bot-qrcode"></div>
-            </div>
-            <div class="ireps-bot-secret-box">
-              <span id="ireps-bot-secret-display" class="ireps-bot-secret-text"></span>
-              <button id="ireps-bot-copy-secret-btn" class="ireps-bot-btn-mini" type="button">📋 Copy</button>
-            </div>
-            <div class="ireps-bot-auth-test-row">
-              <input type="text" id="ireps-bot-test-code-input" maxlength="6" placeholder="Test 6-digit code" />
-              <button id="ireps-bot-test-code-btn" class="ireps-bot-btn-mini" type="button">Check</button>
-            </div>
-            <div id="ireps-bot-test-code-result" class="ireps-bot-auth-test-result"></div>
-          </div>
-
           <button id="ireps-bot-save-config" class="ireps-bot-btn ireps-bot-btn-save">💾 Save Config</button>
         </div>
         <div class="ireps-bot-log" id="ireps-bot-log">
@@ -1206,7 +944,7 @@
     overlay.querySelector('#ireps-bot-minimize').addEventListener('click', toggleMinimize);
     overlay.querySelector('#ireps-bot-arm').addEventListener('click', () => {
       if (isObserver) return;
-      openAuthModalOnPage('arm');
+      setArmed(true);
     });
     overlay.querySelector('#ireps-bot-disarm').addEventListener('click', () => setArmed(false));
     overlay.querySelector('#ireps-bot-observer').addEventListener('click', () => {
@@ -1216,43 +954,11 @@
     overlay.querySelector('#ireps-bot-stop-observer').addEventListener('click', () => setObserver(false));
     overlay.querySelector('#ireps-bot-lock').addEventListener('click', () => {
       if (lockState === 'idle') {
-        openAuthModalOnPage('lock');
+        startLockSequence();
       } else {
-        openAuthModalOnPage('unlock');
+        cancelLockSequence('Unlocked by user');
       }
     });
-
-    // 2FA Setup button listeners
-    const copySecretBtn = overlay.querySelector('#ireps-bot-copy-secret-btn');
-    if (copySecretBtn) {
-      copySecretBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(totpSecret).then(() => {
-          copySecretBtn.textContent = '✅ Copied!';
-          setTimeout(() => { copySecretBtn.textContent = '📋 Copy'; }, 2000);
-        });
-      });
-    }
-
-    const testCodeBtn = overlay.querySelector('#ireps-bot-test-code-btn');
-    const testCodeInput = overlay.querySelector('#ireps-bot-test-code-input');
-    const testCodeResult = overlay.querySelector('#ireps-bot-test-code-result');
-    if (testCodeBtn && testCodeInput && testCodeResult) {
-      testCodeBtn.addEventListener('click', () => {
-        const val = testCodeInput.value.trim();
-        if (val.length !== 6) {
-          testCodeResult.textContent = '⚠️ Enter 6 digits';
-          testCodeResult.className = 'ireps-bot-auth-test-result test-warn';
-          return;
-        }
-        if (verifyTotp(val, totpSecret)) {
-          testCodeResult.textContent = '✅ Valid Code! Phone is synced.';
-          testCodeResult.className = 'ireps-bot-auth-test-result test-success';
-        } else {
-          testCodeResult.textContent = '❌ Invalid Code. Check phone clock/app.';
-          testCodeResult.className = 'ireps-bot-auth-test-result test-error';
-        }
-      });
-    }
 
     overlay.querySelector('#ireps-bot-setup').addEventListener('click', toggleSetupPanel);
     overlay.querySelector('#ireps-bot-save-config').addEventListener('click', saveConfig);
@@ -1297,9 +1003,6 @@
     const panel = overlay.querySelector('#ireps-bot-setup-panel');
     const isShowing = panel.style.display !== 'none';
     panel.style.display = isShowing ? 'none' : 'block';
-    if (!isShowing) {
-      renderSetupQrCode();
-    }
   }
 
   function updateOverlayStatus() {
@@ -1543,7 +1246,6 @@
       maxJumpLimit: maxJumpLimit === Infinity ? null : maxJumpLimit,
       lockDelay,
       lockDuration,
-      totpSecret,
       pollSpeed,
       syncRoom
     };
@@ -1587,9 +1289,6 @@
         log('📂 Config loaded from storage', 'info');
       }
 
-      // Always render hardcoded 2FA QR & secret even on fresh ZIP install
-      renderSetupQrCode();
-
       if (callback) callback(data);
     });
   }
@@ -1614,25 +1313,14 @@
         lockState,
         isLocked,
         lockCountdownRemaining,
-        lockDurationRemaining,
-        totpSecret,
-        totpFormatted: formatSecretDisplay(totpSecret)
+        lockDurationRemaining
       });
-    } else if (message.action === 'verifyAndArm') {
-      if (verifyTotp(message.code, totpSecret)) {
-        setArmed(true);
-        log('⚡ Armed via Authenticator (popup).', 'success');
-        sendResponse({ ok: true, isArmed: true });
-      } else {
-        sendResponse({ ok: false, error: 'Invalid authenticator code' });
-      }
     } else if (message.action === 'arm') {
-      if (message.code && verifyTotp(message.code, totpSecret)) {
+      if (isObserver) {
+        sendResponse({ ok: false, error: 'Cannot be Armed and Observer at the same time' });
+      } else {
         setArmed(true);
         sendResponse({ ok: true, isArmed: true });
-      } else {
-        openAuthModalOnPage('arm');
-        sendResponse({ ok: false, error: 'Authenticator code required to arm' });
       }
     } else if (message.action === 'disarm') {
       setArmed(false);
@@ -1665,37 +1353,17 @@
       if (maxInput) maxInput.value = maxBidLimit === Infinity ? '' : maxBidLimit;
       saveConfig();
       sendResponse({ ok: true });
-    } else if (message.action === 'verifyAndLock') {
-      if (verifyTotp(message.code, totpSecret)) {
-        startLockSequence();
-        sendResponse({ ok: true, lockState });
-      } else {
-        sendResponse({ ok: false, error: 'Invalid authenticator code' });
-      }
-    } else if (message.action === 'verifyAndUnlock') {
-      if (verifyTotp(message.code, totpSecret)) {
-        cancelLockSequence('Unlocked from popup via Authenticator');
-        log('🔓 Static lock released via Authenticator (popup).', 'success');
-        sendResponse({ ok: true, lockState });
-      } else {
-        sendResponse({ ok: false, error: 'Invalid authenticator code' });
-      }
     } else if (message.action === 'triggerLock') {
-      openAuthModalOnPage('lock');
+      startLockSequence();
       sendResponse({ ok: true, lockState });
     } else if (message.action === 'cancelLock') {
-      if (message.code && verifyTotp(message.code, totpSecret)) {
-        cancelLockSequence('Cancelled from popup via Authenticator');
-        sendResponse({ ok: true, lockState });
-      } else {
-        openAuthModalOnPage('unlock');
-        sendResponse({ ok: false, error: 'Authenticator code required to unlock' });
-      }
+      cancelLockSequence('Unlocked from popup');
+      sendResponse({ ok: true, lockState });
     } else if (message.action === 'toggleLock') {
       if (lockState === 'idle') {
-        openAuthModalOnPage('lock');
+        startLockSequence();
       } else {
-        openAuthModalOnPage('unlock');
+        cancelLockSequence('Unlocked from popup');
       }
       sendResponse({ ok: true, lockState });
     }

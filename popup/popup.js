@@ -130,9 +130,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Auto-refresh every 1 second while popup is open
   const refreshTimer = setInterval(refreshStatus, 1000);
 
-  // Arm button (requires 2FA Authenticator code)
+  // Arm button
   btnArm.addEventListener('click', () => {
-    openAuthModal('arm');
+    chrome.tabs.sendMessage(tab.id, { action: 'arm' }, () => {
+      refreshStatus();
+    });
   });
 
   // Disarm button
@@ -159,96 +161,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   let currentLockState = 'idle';
-  let popupAuthMode = 'lock'; // 'lock' | 'unlock' | 'arm'
-
-  const popupAuthModal = document.getElementById('popup-auth-modal');
-  const popupAuthHint = document.getElementById('popup-auth-hint');
-  const popupAuthInput = document.getElementById('popup-auth-input');
-  const popupAuthError = document.getElementById('popup-auth-error');
-  const popupAuthSubmit = document.getElementById('popup-auth-submit');
-  const popupAuthCancel = document.getElementById('popup-auth-cancel');
-
-  function openAuthModal(mode = 'lock') {
-    if (!popupAuthModal) return;
-    popupAuthMode = mode;
-    if (popupAuthHint) {
-      if (mode === 'arm') {
-        popupAuthHint.textContent = 'Enter 6-digit code to ARM';
-      } else if (mode === 'unlock') {
-        popupAuthHint.textContent = 'Enter 6-digit code to UNLOCK BID';
-      } else {
-        popupAuthHint.textContent = 'Enter 6-digit code to LOCK BID';
-      }
-    }
-    if (popupAuthSubmit) {
-      if (mode === 'arm') {
-        popupAuthSubmit.textContent = 'Verify & Arm';
-      } else if (mode === 'unlock') {
-        popupAuthSubmit.textContent = 'Verify & Unlock';
-      } else {
-        popupAuthSubmit.textContent = 'Verify & Lock';
-      }
-    }
-    popupAuthError.textContent = '';
-    popupAuthInput.value = '';
-    popupAuthModal.style.display = 'flex';
-    popupAuthInput.focus();
-  }
-
-  function closeAuthModal() {
-    if (!popupAuthModal) return;
-    popupAuthModal.style.display = 'none';
-    popupAuthError.textContent = '';
-    popupAuthInput.value = '';
-  }
-
-  function verifyAuthFromPopup() {
-    const code = popupAuthInput.value.trim();
-    if (!code || code.length !== 6) {
-      popupAuthError.textContent = 'Enter 6 digits';
-      return;
-    }
-    const action = popupAuthMode === 'arm'
-      ? 'verifyAndArm'
-      : (popupAuthMode === 'unlock' ? 'verifyAndUnlock' : 'verifyAndLock');
-    chrome.tabs.sendMessage(tab.id, { action, code }, (res) => {
-      if (chrome.runtime.lastError || !res) {
-        popupAuthError.textContent = 'Connection error. Check page.';
-        return;
-      }
-      if (res.ok) {
-        closeAuthModal();
-        refreshStatus();
-      } else {
-        popupAuthError.textContent = res.error || 'Invalid authenticator code';
-        popupAuthInput.value = '';
-        popupAuthInput.focus();
-      }
-    });
-  }
-
-  if (popupAuthSubmit) popupAuthSubmit.addEventListener('click', verifyAuthFromPopup);
-  if (popupAuthCancel) popupAuthCancel.addEventListener('click', closeAuthModal);
-  if (popupAuthInput) {
-    popupAuthInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') verifyAuthFromPopup();
-      if (e.key === 'Escape') closeAuthModal();
-    });
-    popupAuthInput.addEventListener('input', () => {
-      if (popupAuthInput.value.length === 6) {
-        verifyAuthFromPopup();
-      }
-    });
-  }
 
   // Lock button
   if (btnLock) {
     btnLock.addEventListener('click', () => {
-      if (currentLockState === 'idle') {
-        openAuthModal('lock');
-      } else {
-        openAuthModal('unlock');
-      }
+      chrome.tabs.sendMessage(tab.id, { action: 'toggleLock' }, () => {
+        refreshStatus();
+      });
     });
   }
 
